@@ -845,10 +845,13 @@ def do_mark(paths, always_check_remote=False):
         os.path.expanduser(os.path.join(spath['local_path'], i)) for i in lf
       })
     for path in paths:
-      if path not in auto_syncable_paths and path_to_target.get(path):
-        log('auto', TR('marked path {} is not auto-syncable').format(path))
-        log('auto', TR('marking a manual sync as due'))
-        manual_sync_due = True
+      if path in auto_syncable_paths:
+        continue
+      if not path_to_target.get(path):
+        continue
+      log('auto', TR('marked path {} is not auto-syncable').format(path))
+      log('auto', TR('marking a manual sync as due'))
+      manual_sync_due = True
     old_sync_due = state.get('sync_due')
     if state_modified or (manual_sync_due and not old_sync_due):
       state['sync_due'] = old_sync_due or manual_sync_due
