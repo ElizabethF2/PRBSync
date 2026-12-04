@@ -138,7 +138,7 @@ def get_config():
 
   state_path = config.get('state_path')
   log_path = config.get('log_path')
-  if not state_path or not log_path or not snapshot_dir:
+  if not state_path or not log_path:
     state_home = os.environ.get('XDG_STATE_HOME')
     if not state_home:
       state_home = os.environ.get('LOCALAPPDATA')
@@ -147,10 +147,8 @@ def get_config():
     if not state_path:
       config['state_path'] = os.path.join(state_home, 'prbsync', 'state.json')
       config['log_path'] = os.path.join(state_home, 'prbsync', 'log.txt')
-  snapshot_path = config.get('snapshot_path')
-  if not snapshot_path:
-    data_home = os.environ.get('XDG_DATA_HOME')
-    if not data_home:
+  if not (snapshot_path := config.get('snapshot_path')):
+    if not (data_home := os.environ.get('XDG_DATA_HOME')):
       data_home = os.path.expanduser(os.path.join('~', '.local', 'share'))
     config['snapshot_path'] = os.path.join(data_home, 'snapshots')
   return config
@@ -542,7 +540,7 @@ def manual_sync_path(name, path, silent, state):
   local_path = os.path.expanduser(path['local_path'])
   remote_path = os.path.expanduser(path['remote_path'])
 
-  pre_cmds = path.get('pre_sync_cmds', [])
+  pre_cmds = list(path.get('pre_sync_cmds', []))
   pre_cmds += path.get('pre_manual_sync_cmds', [])
   for cmd in pre_cmds:
     log(
@@ -558,7 +556,7 @@ def manual_sync_path(name, path, silent, state):
   run_rclone_with_log('all', ['bisync', local_path, remote_path], path)
   state[name + '_last_manual_sync_end'] = time.time()
 
-  post_cmds = path.get('post_sync_cmds', [])
+  post_cmds = list(path.get('post_sync_cmds', []))
   post_cmds += path.get('post_manual_sync_cmds', [])
   for cmd in post_cmds:
     log(
@@ -703,12 +701,12 @@ def auto_sync_path(name, path, always_check_remote, silent, state):
   lpath += '' if lpath.endswith(os.path.sep) else os.path.sep
   loglevel = 'silent' if silent else 'auto'
   start = time.time()
-  last_auto_sync = state.get(name + '_last_auto_sync_start') or 0
-  last_manual_sync = state.get(name + '_last_manual_sync_start') or 0
-  if last_manual_sync > TIME_AT_SCRIPT_LAUNCH:
+  last_auto_sync_start = state.get(name + '_last_auto_sync_start') or 0
+  last_manual_sync_start = state.get(name + '_last_manual_sync_start') or 0
+  if last_manual_sync_start > TIME_AT_SCRIPT_LAUNCH:
     log(loglevel, TR('Skipping {0} - a manual sync already occurred').format(name))
     return changed, manual_sync_due, list_files_matching_auto_sync_filter(path)
-  if last_auto_sync > TIME_AT_SCRIPT_LAUNCH:
+  if last_auto_sync_start > TIME_AT_SCRIPT_LAUNCH:
     log(loglevel, TR('Skipping {0} - an auto sync already occurred').format(name))
     return changed, manual_sync_due, list_files_matching_auto_sync_filter(path)
   if not is_hydrated_by_name(name):
@@ -716,7 +714,7 @@ def auto_sync_path(name, path, always_check_remote, silent, state):
     return changed, manual_sync_due, list_files_matching_auto_sync_filter(path)
   min_time = path.get('min_time_between_syncs',
                       get_config()['min_time_between_syncs'])
-  if (delta := min_time - (start - max(last_auto_sync, last_manual_sync))) > 0:
+  if (delta := min_time - (start - max(last_auto_sync_start, last_manual_sync_start))) > 0:
     log(loglevel, TR('Last sync for {0} was too recent').format(name))
     log(loglevel, TR('  waiting for {0}').format(human_duration(delta)))
     log(
@@ -746,14 +744,14 @@ def auto_sync_path(name, path, always_check_remote, silent, state):
     )
     local_files = lf
   listings = load_listings(path)
-  pre_cmds = path.get('pre_sync_cmds', [])
+  pre_cmds = list(path.get('pre_sync_cmds', []))
   pre_cmds += path.get('pre_auto_sync_cmds', [])
   for cmd in pre_cmds:
     log(loglevel, TR('Running pre-sync command: {0}').format(cmd.strip()))
     run_with_log(loglevel, cmd, shell = True)
   for fpath, f in local_files.items():
     mtime = datetime.datetime.fromisoformat(f['ModTime']).timestamp()
-    if mtime > last_manual_sync and mtime > last_auto_sync:
+    if mtime > max(last_manual_sync_start, last_auto_sync_start):
       paths_due_for_auto_sync[os.path.join(lpath, fpath)] = f
   if len(paths_due_for_auto_sync) > 0 or always_check_remote:
     log(
@@ -762,12 +760,14 @@ def auto_sync_path(name, path, always_check_remote, silent, state):
       flush = True,
     )
     remote_files = list_files_matching_auto_sync_filter(path, remote = True)
+    last_auto_sync_end = state.get(name + '_last_auto_sync_end') or 0
+    last_manual_sync_end = state.get(name + '_last_manual_sync_end') or 0
+    last_local_sync = max(last_auto_sync_end, last_manual_sync_end)
     for p, f in paths_due_for_auto_sync.items():
       exisiting_mtimes = list(
         map(lambda i: round(datetime.datetime.fromisoformat(i['ModTime']).timestamp()),
           filter(lambda i: i['Path'] == f['Path'], remote_files.values())))
-      last_local_sync = max(last_manual_sync, last_auto_sync)
-      last_remote_mtime = max(exisiting_mtimes, default=-1)
+      last_remote_mtime = max(exisiting_mtimes, default = -1)
       if last_remote_mtime > last_local_sync:
           log(loglevel, TR('remote and local modification times have changed for {}').format(p))
           log(loglevel, TR('marking a manual sync as due'))
@@ -815,7 +815,7 @@ def auto_sync_path(name, path, always_check_remote, silent, state):
       state[name+'_last_auto_sync_start'] = start
       state[name+'_last_auto_sync_end'] = time.time()
   write_listings(listings)
-  post_cmds = path.get('post_sync_cmds', [])
+  post_cmds = list(path.get('post_sync_cmds', []))
   post_cmds += path.get('post_auto_sync_cmds', [])
   for cmd in post_cmds:
     log(loglevel, TR('Running post-sync command: {0}').format(cmd.strip()))
